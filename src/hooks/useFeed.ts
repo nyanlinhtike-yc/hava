@@ -1,116 +1,10 @@
 import { useState, useCallback } from 'react';
+import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/hooks/useAuth';
 import type { Post, HabitCategory, PostReaction } from '@/types';
 
-// ── Mock data ──────────────────────────────────────────────────────────────
-
-const MOCK_USER_ID = 'user-001';
-
-const mockPosts: Post[] = [
-  {
-    id: 'p1',
-    userId: 'u1',
-    displayName: 'quiet.tree',
-    text: 'Scrolled for 2 hours after waking up. Again. But today I put the phone in another room before bed. Small win.',
-    category: 'Focus',
-    momentum: 0.6,
-    createdAt: new Date(Date.now() - 1000 * 60 * 12).toISOString(),
-    heartCount: 7,
-    flameCount: 3,
-    userReaction: null,
-  },
-  {
-    id: 'p2',
-    userId: 'u2',
-    displayName: 'early.owl',
-    text: 'First morning in 3 weeks without checking email before brushing teeth. Feels weirdly quiet.',
-    category: 'Focus',
-    momentum: 0.8,
-    createdAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
-    heartCount: 12,
-    flameCount: 5,
-    userReaction: 'heart',
-  },
-  {
-    id: 'p3',
-    userId: 'u3',
-    displayName: 'storm.chaser',
-    text: 'Slept 7 hours for the first time in months. Not bragging — I just want anyone reading this to know it is possible.',
-    category: 'Sleep',
-    momentum: 0.5,
-    createdAt: new Date(Date.now() - 1000 * 60 * 90).toISOString(),
-    heartCount: 9,
-    flameCount: 2,
-    userReaction: 'flame',
-  },
-  {
-    id: 'p4',
-    userId: 'u4',
-    displayName: 'small.steps',
-    text: 'Did 5 minutes of stretching instead of scrolling. Five. That is the whole post.',
-    category: 'Movement',
-    momentum: 0.4,
-    createdAt: new Date(Date.now() - 1000 * 60 * 180).toISOString(),
-    heartCount: 15,
-    flameCount: 8,
-    userReaction: null,
-  },
-  {
-    id: 'p5',
-    userId: 'u5',
-    displayName: 'deep.breath',
-    text: 'Meditated for 3 minutes today. My brain screamed the whole time but I stayed. That counts.',
-    category: 'Mindfulness',
-    momentum: 0.3,
-    createdAt: new Date(Date.now() - 1000 * 60 * 240).toISOString(),
-    heartCount: 11,
-    flameCount: 4,
-    userReaction: null,
-  },
-  {
-    id: 'p6',
-    userId: 'u1',
-    displayName: 'quiet.tree',
-    text: 'Forgot to eat lunch because I was doom-scrolling. Packed a snack box for tomorrow so it does not happen again.',
-    category: 'Nutrition',
-    momentum: 0.55,
-    createdAt: new Date(Date.now() - 1000 * 60 * 360).toISOString(),
-    heartCount: 6,
-    flameCount: 1,
-    userReaction: 'heart',
-  },
-  {
-    id: 'p7',
-    userId: 'u6',
-    displayName: 'night.fall',
-    text: 'No screens after 10pm — night 1. I wanted to check my phone 14 times. I counted.',
-    category: 'Sleep',
-    momentum: 0.2,
-    createdAt: new Date(Date.now() - 1000 * 60 * 500).toISOString(),
-    heartCount: 8,
-    flameCount: 6,
-    userReaction: null,
-  },
-];
-
-function mockInsertPost(_post: Post): Promise<void> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => (Math.random() > 0.1 ? resolve() : reject(new Error('Network error'))), 300);
-  });
-}
-
-function mockToggleReaction(
-  _postId: string,
-  _type: PostReaction,
-  _active: boolean,
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => (Math.random() > 0.1 ? resolve() : reject(new Error('Network error'))), 200);
-  });
-}
-
-// ── Hook ───────────────────────────────────────────────────────────────────
-
 export function useFeed() {
+  const { user } = useAuth();
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -119,25 +13,75 @@ export function useFeed() {
     setLoading(true);
     setError(null);
     try {
-      // Simulate network delay
-      await new Promise((r) => setTimeout(r, 500));
-      setPosts(
-        [...mockPosts].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-        ),
-      );
-    } catch {
+      // Fetch posts
+      const { data: dbPosts, error: postsError } = await supabase
+        .from('posts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (postsError) throw postsError;
+
+      // Fetch all reactions for these posts
+      // Note: for a huge production app we'd paginate or do this as a SQL VIEW/RPC
+      // But for our scale, fetching reactions for the top 50 posts is fine.
+      const postIds = (dbPosts || []).map((p: any) => p.id);
+      
+      let dbReactions: any[] = [];
+      if (postIds.length > 0) {
+        const { data, error: reactionsError } = await supabase
+          .from('post_reactions')
+          .select('*')
+          .in('post_id', postIds);
+        
+        if (reactionsError) throw reactionsError;
+        dbReactions = data || [];
+      }
+
+      const mappedPosts: Post[] = (dbPosts || []).map((p: any) => {
+        const reactionsForPost = dbReactions.filter((r) => r.post_id === p.id);
+        const heartCount = reactionsForPost.filter((r) => r.reaction_type === 'heart').length;
+        const flameCount = reactionsForPost.filter((r) => r.reaction_type === 'flame').length;
+        
+        let userReaction: PostReaction | null = null;
+        if (user) {
+          const myReaction = reactionsForPost.find((r) => r.user_id === user.id);
+          if (myReaction) userReaction = myReaction.reaction_type as PostReaction;
+        }
+
+        return {
+          id: p.id,
+          userId: p.user_id,
+          displayName: p.display_name,
+          text: p.text,
+          category: p.category as HabitCategory,
+          momentum: p.momentum,
+          createdAt: p.created_at,
+          heartCount,
+          flameCount,
+          userReaction,
+        };
+      });
+
+      setPosts(mappedPosts);
+    } catch (err: any) {
+      console.error(err);
       setError('Could not load posts.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   const addPost = useCallback(async (text: string, category: HabitCategory) => {
+    if (!user) return;
+    
+    // Derive a simple display name from email
+    const displayName = user.email ? user.email.split('@')[0] : 'Anonymous';
+    
     const optimistic: Post = {
       id: `temp-${Date.now()}`,
-      userId: MOCK_USER_ID,
-      displayName: 'you',
+      userId: user.id,
+      displayName,
       text,
       category,
       momentum: 0.5,
@@ -151,14 +95,35 @@ export function useFeed() {
     setError(null);
 
     try {
-      await mockInsertPost(optimistic);
-    } catch {
+      const { data, error: insertError } = await supabase
+        .from('posts')
+        .insert({
+          user_id: user.id,
+          display_name: displayName,
+          text,
+          category,
+          momentum: 0.5
+        })
+        .select()
+        .single();
+
+      if (insertError) throw insertError;
+      
+      // Update optimistic post with real ID
+      setPosts((prev) => prev.map(p => p.id === optimistic.id ? { ...p, id: data.id } : p));
+    } catch (err) {
+      console.error(err);
       setPosts((prev) => prev.filter((p) => p.id !== optimistic.id));
       setError('Could not create post. Try again.');
     }
-  }, []);
+  }, [user]);
 
   const toggleReaction = useCallback(async (postId: string, type: PostReaction) => {
+    if (!user) return;
+    
+    // Check if it's a temp ID (post hasn't saved to DB yet)
+    if (postId.startsWith('temp-')) return;
+
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== postId) return p;
@@ -180,30 +145,43 @@ export function useFeed() {
     setError(null);
 
     try {
-      await mockToggleReaction(postId, type, true);
-    } catch {
-      // Revert by re-computing from mockPosts (simplified: just toggle back)
+      // Find the new state by simulating the exact toggle logic
+      const post = posts.find(p => p.id === postId);
+      if (!post) return;
+      
+      const wasActive = post.userReaction === type;
+      
+      if (wasActive) {
+        // Delete reaction
+        const { error: deleteError } = await supabase
+          .from('post_reactions')
+          .delete()
+          .match({ post_id: postId, user_id: user.id });
+        if (deleteError) throw deleteError;
+      } else {
+        // Upsert reaction
+        const { error: upsertError } = await supabase
+          .from('post_reactions')
+          .upsert({
+            post_id: postId,
+            user_id: user.id,
+            reaction_type: type
+          }, { onConflict: 'post_id, user_id' });
+        if (upsertError) throw upsertError;
+      }
+    } catch (err) {
+      console.error(err);
+      // Rollback
       setPosts((prev) =>
         prev.map((p) => {
           if (p.id !== postId) return p;
-          const revertActive = !p.userReaction;
-          return {
-            ...p,
-            userReaction: revertActive ? type : null,
-            heartCount:
-              type === 'heart'
-                ? p.heartCount + (revertActive ? -1 : 1)
-                : p.heartCount,
-            flameCount:
-              type === 'flame'
-                ? p.flameCount + (revertActive ? -1 : 1)
-                : p.flameCount,
-          };
+          const postBefore = posts.find(oldP => oldP.id === postId);
+          return postBefore ? postBefore : p;
         }),
       );
       setError('Could not save reaction.');
     }
-  }, []);
+  }, [posts, user]);
 
   return { posts, loading, error, fetchPosts, addPost, toggleReaction };
 }

@@ -1,5 +1,4 @@
-import { useEffect, useState, useCallback, type CSSProperties } from 'react';
-import { List } from 'react-window';
+import { useEffect } from 'react';
 import { useFeed } from '@/hooks/useFeed';
 import PostCard from './PostCard';
 import type { HabitCategory } from '@/types';
@@ -47,35 +46,14 @@ interface PostFeedProps {
 
 export default function PostFeed({ activeCategory }: PostFeedProps) {
   const { posts, loading, error, fetchPosts } = useFeed();
-  const [containerHeight, setContainerHeight] = useState(window.innerHeight - 380);
 
   useEffect(() => {
     fetchPosts();
   }, [fetchPosts]);
 
-  useEffect(() => {
-    function handleResize() {
-      setContainerHeight(window.innerHeight - 380);
-    }
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
   const filtered = activeCategory === 'All'
     ? posts
     : posts.filter((p) => p.category === activeCategory);
-
-  const rowComponent = useCallback(
-    ({ index, style }: { index: number; style: CSSProperties }) => {
-      const post = filtered[index];
-      return (
-        <div style={style}>
-          <PostCard post={post} />
-        </div>
-      );
-    },
-    [filtered],
-  );
 
   if (loading) {
     return (
@@ -103,20 +81,15 @@ export default function PostFeed({ activeCategory }: PostFeedProps) {
     );
   }
 
-  const listHeight = Math.max(200, containerHeight);
-
   return (
-    <section aria-label="Posts" style={{ height: listHeight }}>
-      <List
-        style={{ height: listHeight }}
-        rowCount={filtered.length}
-        rowHeight={130}
-        rowComponent={rowComponent}
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        rowProps={undefined as any}
-        overscanCount={3}
-        className="[&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-gray-300 [&::-webkit-scrollbar-thumb]:rounded-full"
-      />
+    <section aria-label="Posts">
+      <div className="space-y-0 divide-y divide-gray-100">
+        {filtered.map((post) => (
+          <div key={post.id} className="py-2">
+            <PostCard post={post} />
+          </div>
+        ))}
+      </div>
     </section>
   );
 }

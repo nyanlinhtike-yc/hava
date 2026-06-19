@@ -53,7 +53,7 @@ export default function HabitCircle({ id, name, completed }: HabitCircleProps) {
           fill="none"
           stroke="currentColor"
           strokeWidth={strokeWidth}
-          className="text-gray-200"
+          className="text-primary-bg/20"
         />
 
         {/* Filled arc — uses CSS transition for smooth fill */}
@@ -69,7 +69,7 @@ export default function HabitCircle({ id, name, completed }: HabitCircleProps) {
           strokeDashoffset={completed ? 0 : circumference}
           className={`
             transition-[stroke-dashoffset] duration-500 ease-out
-            ${completed ? 'text-primary-bg' : 'text-accent-action'}
+            ${completed ? 'text-accent-action' : 'text-primary-bg/50'}
           `}
           transform={`rotate(-90 ${radius + strokeWidth} ${radius + strokeWidth})`}
         />
@@ -80,7 +80,7 @@ export default function HabitCircle({ id, name, completed }: HabitCircleProps) {
             cx={radius + strokeWidth}
             cy={radius + strokeWidth}
             r={radius - strokeWidth}
-            className="fill-primary-bg/20 transition-opacity duration-300"
+            className="fill-accent-action/20 transition-opacity duration-300"
           />
         )}
       </svg>

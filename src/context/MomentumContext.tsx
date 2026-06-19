@@ -1,38 +1,7 @@
 import { createContext, useState, useCallback, type ReactNode } from 'react';
 import type { Habit, MoodEmoji, Status } from '@/types';
-
-// ── Mock helpers (swap with real Supabase calls when schema exists) ──────────
-
-const mockHabits: Habit[] = [
-  { id: '1', name: 'No phone before 9am', completed: false, status: 'on track' },
-  { id: '2', name: 'Evening wind-down', completed: false, status: 'building' },
-  { id: '3', name: 'Morning stretch', completed: true, status: 'just starting' },
-  { id: '4', name: 'Read 10 pages', completed: false, status: 'building' },
-  { id: '5', name: 'Stay hydrated', completed: true, status: 'on track' },
-];
-
-function mockFetchHabits(): Promise<Habit[]> {
-  return new Promise((resolve) => setTimeout(() => resolve(mockHabits), 600));
-}
-
-function mockFetchMood(): Promise<MoodEmoji | null> {
-  return new Promise((resolve) => setTimeout(() => resolve(null), 300));
-}
-
-function mockCompleteHabit(_id: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // Simulate ~10% failure rate for testing optimistic rollback
-    setTimeout(() => (Math.random() > 0.1 ? resolve() : reject(new Error('Network error'))), 400);
-  });
-}
-
-function mockSetMood(_emoji: MoodEmoji): Promise<void> {
-  return new Promise((resolve, reject) => {
-    setTimeout(() => (Math.random() > 0.1 ? resolve() : reject(new Error('Network error'))), 400);
-  });
-}
-
-// ── Context shape ──────────────────────────────────────────────────────────
+import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/hooks/useAuth';
 
 export interface MomentumContextValue {
   habits: Habit[];
@@ -43,80 +12,182 @@ export interface MomentumContextValue {
   setMood: (emoji: MoodEmoji) => void;
   fetchHabits: () => Promise<void>;
   fetchMood: () => Promise<void>;
+  addHabit: (name: string) => Promise<void>;
 }
 
 export const MomentumContext = createContext<MomentumContextValue | null>(null);
 
-// ── Provider ───────────────────────────────────────────────────────────────
-
 export function MomentumProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
   const [habits, setHabits] = useState<Habit[]>([]);
   const [mood, setMoodState] = useState<MoodEmoji | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const fetchHabits = useCallback(async () => {
+    if (!user) return;
     setLoading(true);
     setError(null);
     try {
-      const data = await mockFetchHabits();
-      setHabits(data);
-    } catch {
+      const { data: dbHabits, error: habitsError } = await supabase
+        .from('habits')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: true });
+
+      if (habitsError) throw habitsError;
+
+      const today = new Date();
+      const sevenDaysAgo = new Date(today);
+      sevenDaysAgo.setDate(today.getDate() - 6);
+      const startDateStr = sevenDaysAgo.toISOString().split('T')[0];
+      const todayStr = today.toISOString().split('T')[0];
+
+      const { data: dbLogs, error: logsError } = await supabase
+        .from('habit_logs')
+        .select('*')
+        .eq('user_id', user.id)
+        .gte('log_date', startDateStr);
+
+      if (logsError) throw logsError;
+
+      const mappedHabits: Habit[] = (dbHabits || []).map((h: any) => {
+        const logsForHabit = (dbLogs || []).filter((l: any) => l.habit_id === h.id && l.completed);
+        const completionsCount = logsForHabit.length;
+        
+        let status: Status = 'just starting';
+        if (completionsCount >= 5) {
+          status = 'on track';
+        } else if (completionsCount >= 2) {
+          status = 'building';
+        }
+
+        const isCompletedToday = logsForHabit.some((l: any) => l.log_date === todayStr);
+
+        return {
+          id: h.id,
+          name: h.name,
+          completed: isCompletedToday,
+          status,
+        };
+      });
+
+      setHabits(mappedHabits);
+    } catch (err: any) {
+      console.error(err);
       setError('Could not load habits.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user]);
 
   const fetchMood = useCallback(async () => {
+    if (!user) return;
     try {
-      const data = await mockFetchMood();
-      setMoodState(data);
-    } catch {
-      // Mood fetch is best-effort; don't surface error for this
-    }
-  }, []);
+      const todayStr = new Date().toISOString().split('T')[0];
+      const { data, error } = await supabase
+        .from('mood_logs')
+        .select('emoji')
+        .eq('user_id', user.id)
+        .eq('log_date', todayStr)
+        .maybeSingle();
 
-  // Optimistic habit completion
+      if (!error && data) {
+        setMoodState(data.emoji as MoodEmoji);
+      }
+    } catch {
+      // Best effort
+    }
+  }, [user]);
+
   const completeHabit = useCallback(async (id: string) => {
+    if (!user) return;
     const previous = habits.find((h) => h.id === id);
     if (!previous) return;
 
-    const updated = { ...previous, completed: !previous.completed };
-    const recomputeStatus = (h: Habit): Status => {
-      if (h.completed) return 'on track';
-      return h.status === 'on track' ? 'building' : h.status;
-    };
-    updated.status = recomputeStatus(updated);
+    const newCompleted = !previous.completed;
+    const updated = { ...previous, completed: newCompleted };
+    
+    // Optimistically update status (simple approximation for immediate feedback)
+    if (!newCompleted) {
+      updated.status = previous.status === 'on track' ? 'building' : previous.status;
+    } else {
+      updated.status = previous.status === 'just starting' ? 'building' : 'on track';
+    }
 
     setHabits((prev) => prev.map((h) => (h.id === id ? updated : h)));
     setError(null);
 
     try {
-      await mockCompleteHabit(id);
-    } catch {
-      // Revert on failure
+      const todayStr = new Date().toISOString().split('T')[0];
+      const { error: upsertError } = await supabase
+        .from('habit_logs')
+        .upsert({
+          user_id: user.id,
+          habit_id: id,
+          log_date: todayStr,
+          completed: newCompleted
+        }, { onConflict: 'habit_id, log_date' });
+
+      if (upsertError) throw upsertError;
+    } catch (err) {
       setHabits((prev) => prev.map((h) => (h.id === id ? previous : h)));
       setError('Something went wrong. Try again.');
     }
-  }, [habits]);
+  }, [habits, user]);
 
-  // Optimistic mood
   const setMood = useCallback((emoji: MoodEmoji) => {
+    if (!user) return;
     const previousMood = mood;
     setMoodState(emoji);
     setError(null);
 
-    // Fire-and-forget with rollback
-    mockSetMood(emoji).catch(() => {
-      setMoodState(previousMood);
-      setError('Could not save mood.');
-    });
-  }, [mood]);
+    const todayStr = new Date().toISOString().split('T')[0];
+    
+    (async () => {
+      try {
+        const { error } = await supabase
+          .from('mood_logs')
+          .upsert({
+            user_id: user.id,
+            log_date: todayStr,
+            emoji
+          }, { onConflict: 'user_id, log_date' });
+        if (error) throw error;
+      } catch {
+        setMoodState(previousMood);
+        setError('Could not save mood.');
+      }
+    })();
+  }, [mood, user]);
+
+  const addHabit = useCallback(async (name: string) => {
+    if (!user || !name.trim()) return;
+    setError(null);
+    try {
+      const { data, error: insertError } = await supabase
+        .from('habits')
+        .insert({ user_id: user.id, name: name.trim() })
+        .select()
+        .single();
+      if (insertError) throw insertError;
+      
+      const newHabit: Habit = {
+        id: data.id,
+        name: data.name,
+        completed: false,
+        status: 'just starting'
+      };
+      setHabits((prev) => [...prev, newHabit]);
+    } catch (err: any) {
+      console.error(err);
+      setError('Could not add habit.');
+    }
+  }, [user]);
 
   return (
     <MomentumContext.Provider
-      value={{ habits, mood, loading, error, completeHabit, setMood, fetchHabits, fetchMood }}
+      value={{ habits, mood, loading, error, completeHabit, setMood, fetchHabits, fetchMood, addHabit }}
     >
       {children}
     </MomentumContext.Provider>

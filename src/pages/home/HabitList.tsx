@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useMomentum } from '@/hooks/useMomentum';
 import HabitCircle from './HabitCircle';
 import StatusLabel from './StatusLabel';
@@ -35,12 +35,43 @@ function EmptyState() {
 // ── Main component ─────────────────────────────────────────────────────────
 
 export default function HabitList() {
-  const { habits, loading, error, fetchHabits, fetchMood } = useMomentum();
+  const { habits, loading, error, fetchHabits, fetchMood, addHabit } = useMomentum();
+  const [newHabit, setNewHabit] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     fetchHabits();
     fetchMood();
   }, [fetchHabits, fetchMood]);
+
+  async function handleAdd(e: FormEvent) {
+    e.preventDefault();
+    if (!newHabit.trim() || submitting) return;
+    setSubmitting(true);
+    await addHabit(newHabit);
+    setNewHabit('');
+    setSubmitting(false);
+  }
+
+  const renderAddForm = () => (
+    <form onSubmit={handleAdd} className="mt-6 flex gap-2">
+      <input
+        type="text"
+        value={newHabit}
+        onChange={(e) => setNewHabit(e.target.value)}
+        placeholder="Add a new habit..."
+        className="flex-1 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm placeholder:text-gray-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-action focus-visible:border-transparent"
+        maxLength={50}
+      />
+      <button
+        type="submit"
+        disabled={!newHabit.trim() || submitting}
+        className="rounded-lg bg-primary-bg px-4 py-2 text-sm font-semibold text-white transition-all duration-150 hover:bg-primary-bg/90 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-action"
+      >
+        {submitting ? '...' : 'Add'}
+      </button>
+    </form>
+  );
 
   if (loading) {
     return (
@@ -62,27 +93,25 @@ export default function HabitList() {
     );
   }
 
-  if (habits.length === 0) {
-    return (
-      <section aria-label="Habits">
-        <EmptyState />
-      </section>
-    );
-  }
-
   return (
     <section aria-label="Habits">
-      <ul className="divide-y divide-gray-100">
-        {habits.map((habit) => (
-          <li key={habit.id} className="flex items-center gap-4 py-4">
-            <HabitCircle id={habit.id} name={habit.name} completed={habit.completed} />
-            <div className="flex-1 min-w-0">
-              <p className="text-sm font-medium text-gray-900 truncate">{habit.name}</p>
-              <StatusLabel status={habit.status} />
-            </div>
-          </li>
-        ))}
-      </ul>
+      {habits.length === 0 ? (
+        <EmptyState />
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {habits.map((habit) => (
+            <li key={habit.id} className="flex items-center gap-4 py-4">
+              <HabitCircle id={habit.id} name={habit.name} completed={habit.completed} />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-gray-900 truncate">{habit.name}</p>
+                <StatusLabel status={habit.status} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      
+      {renderAddForm()}
     </section>
   );
 }
